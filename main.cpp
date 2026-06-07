@@ -554,7 +554,7 @@ struct App {
     GLuint texRoof=0, texTextile=0, texWhite=0, texFont=0;
 
     // meshes
-    Mesh meshTerrain, meshWalls, meshHouses, meshMinarets;
+    Mesh meshTerrain, meshWalls, meshHouses, meshMinarets, meshMountains;
     Mesh meshMarket, meshTrees, meshLanterns;
     Mesh meshSkyQuad;
     Mesh meshWalkerTemplate;
@@ -897,9 +897,76 @@ void addCone(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
     }
 }
 
-// ============================================================================
-// SCENE GEOMETRY BUILDING
-// ============================================================================
+void buildMountains(Mesh& mesh){
+    std::vector<Vertex> verts;
+    std::vector<uint32_t> idx;
+
+    int radSteps = 96;
+    int distSteps = 16;
+    float rMin = 135.0f;
+    float rMax = 320.0f;
+
+    auto getMountainHeight = [](float x, float z) -> float {
+        float dist = std::sqrt(x*x + z*z);
+        // fade height near edges
+        float weight = smoothstep(135.0f, 180.0f, dist) * smoothstep(320.0f, 250.0f, dist);
+        // multi-octave FBM for rugged peaks
+        float h = fbm2D(x * 0.012f, z * 0.012f, 5, 200) * 52.0f;
+        // base height offset for mountain range silhouette
+        return h * weight - 2.0f;
+    };
+
+    for(int d=0; d<=distSteps; d++){
+        float t = (float)d / distSteps;
+        float r = rMin + t * (rMax - rMin);
+
+        for(int s=0; s<=radSteps; s++){
+            float theta = (float)s / radSteps * TAU;
+            float x = r * std::cos(theta);
+            float z = r * std::sin(theta);
+            float y = getMountainHeight(x, z);
+
+            // normal estimation
+            float delta = 0.8f;
+            float nx = getMountainHeight(x-delta, z) - getMountainHeight(x+delta, z);
+            float nz = getMountainHeight(x, z-delta) - getMountainHeight(x, z+delta);
+            Vec3 n = normalize({nx, 2.0f*delta, nz});
+
+            // Color gradient: dark green at base, brown/grey peaks, white tips
+            Color c;
+            float hFactor = y / 50.0f;
+            if(hFactor < 0.25f){
+                // Dark green/brown base
+                c = {0.15f, 0.22f, 0.12f};
+            } else if(hFactor < 0.65f){
+                // Slate grey/rocky
+                float w = (hFactor - 0.25f) / 0.4f;
+                c = {lerp(0.15f, 0.38f, w), lerp(0.22f, 0.36f, w), lerp(0.12f, 0.35f, w)};
+            } else {
+                // Snowy peaks
+                float w = (hFactor - 0.65f) / 0.35f;
+                c = {lerp(0.38f, 0.82f, w), lerp(0.36f, 0.82f, w), lerp(0.35f, 0.85f, w)};
+            }
+
+            float ts = 0.03f;
+            verts.push_back({{x, y, z}, {n.x, n.y, n.z}, {x*ts, z*ts}, {c.r, c.g, c.b}});
+        }
+    }
+
+    for(int d=0; d<distSteps; d++){
+        for(int s=0; s<radSteps; s++){
+            uint32_t tl = d * (radSteps + 1) + s;
+            uint32_t tr = tl + 1;
+            uint32_t bl = tl + radSteps + 1;
+            uint32_t br = bl + 1;
+
+            idx.push_back(tl); idx.push_back(bl); idx.push_back(tr);
+            idx.push_back(tr); idx.push_back(bl); idx.push_back(br);
+        }
+    }
+
+    mesh.create(verts, idx);
+}
 
 void buildTerrain(Mesh& mesh){
     std::vector<Vertex> verts;
@@ -1495,6 +1562,7 @@ void renderScene(bool shadowPass){
     if(shadowPass){
         // terrain
         drawMeshShadow(g.meshTerrain, identity);
+        drawMeshShadow(g.meshMountains, identity);
         drawMeshShadow(g.meshWalls, identity);
         drawMeshShadow(g.meshHouses, identity);
         drawMeshShadow(g.meshMinarets, identity);
@@ -1515,6 +1583,8 @@ void renderScene(bool shadowPass){
         GLuint prog = g.progMain;
         // terrain
         drawMeshWithTex(g.meshTerrain, g.texStreet, prog, identity, 0, 0.9f);
+        // mountains
+        drawMeshWithTex(g.meshMountains, g.texWhite, prog, identity, 0, 0.95f);
         // walls
         drawMeshWithTex(g.meshWalls, g.texStone, prog, identity, 0, 0.85f);
         // houses
@@ -2087,6 +2157,7 @@ void initGL(){
 
     // build meshes
     buildTerrain(g.meshTerrain);
+    buildMountains(g.meshMountains);
     buildWalls(g.meshWalls);
     buildHouses(g.meshHouses);
     buildMinarets(g.meshMinarets);
@@ -2099,6 +2170,7 @@ void initGL(){
 
 void shutdown(){
     g.meshTerrain.destroy();
+    g.meshMountains.destroy();
     g.meshWalls.destroy();
     g.meshHouses.destroy();
     g.meshMinarets.destroy();
